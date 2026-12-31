@@ -219,6 +219,7 @@ class AssistantWindow:
                 result = save_active_document(folder, request.file_name, request.export_pdf)
             except WordAutomationError as exc:
                 failure = exc
+                result = exc.result or None
             self.root.after(0, self._save_finished, request, folder, result, failure)
 
         threading.Thread(target=save_worker, daemon=True).start()
