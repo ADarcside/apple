@@ -68,6 +68,8 @@ class LocalVoice:
                     process.terminate()
                     raise VoiceError("Voice capture timed out. Try again in a quieter room.")
             stdout, stderr = process.communicate(timeout=2)
+            if cancel_event.is_set():
+                raise VoiceCancelled("Voice capture stopped.")
             if process.returncode != 0:
                 detail = stderr.strip() or stdout.strip() or "Windows speech recognition returned an error."
                 raise VoiceError(detail.splitlines()[-1][:300])
