@@ -7,7 +7,15 @@ from tkinter import filedialog, ttk
 from typing import Any
 
 from .activity import activity_log_path, write_activity
-from .commands import CommandError, SaveRequest, parse_save_request, validate_file_name
+from .commands import (
+    CommandError,
+    FileRequest,
+    SaveRequest,
+    parse_file_request,
+    parse_save_request,
+    validate_file_name,
+)
+from .files import FileOperationError, perform_file_operation
 from .voice import LocalVoice, VoiceCancelled, VoiceError
 from .word import WordAutomationError, save_active_document
 
@@ -37,14 +45,15 @@ class AssistantWindow:
         self.listening = False
         self.cancel_event: threading.Event | None = None
         self.file_name = tk.StringVar()
+        self.selected_file = tk.StringVar(value="No file selected")
         self.destination = tk.StringVar(value=str(_default_folder()))
         self.export_pdf = tk.BooleanVar(value=False)
         self.status = tk.StringVar(value="Ready. Local controls only; no cloud model or remote connection is active.")
         self.plan = tk.StringVar(value="Choose a folder, then speak or type a save request.")
 
         root.title("Personal Assistant — local prototype")
-        root.geometry("690x500")
-        root.minsize(600, 430)
+        root.geometry("720x610")
+        root.minsize(620, 520)
         root.protocol("WM_DELETE_WINDOW", self.close)
         self._build_ui()
 
@@ -55,7 +64,7 @@ class AssistantWindow:
         ttk.Label(container, text="Personal Assistant", font=("Segoe UI", 18, "bold")).pack(anchor="w")
         ttk.Label(
             container,
-            text="First slice: save the open Word document, with optional PDF export.",
+            text="Local file tasks: save/export the open Word document, or copy, move, and rename a selected file.",
             wraplength=640,
         ).pack(anchor="w", pady=(4, 14))
 
@@ -77,6 +86,13 @@ class AssistantWindow:
             text='Example: “Save this as AI-ML Assignment 9 and export as PDF”',
             foreground="#555555",
         ).pack(anchor="w", pady=(0, 12))
+
+        ttk.Label(container, text="Selected file (for copy, move, or rename)").pack(anchor="w")
+        selected_row = ttk.Frame(container)
+        selected_row.pack(fill="x", pady=(3, 10))
+        ttk.Label(selected_row, textvariable=self.selected_file, wraplength=520).pack(side="left", fill="x", expand=True)
+        self.choose_file_button = ttk.Button(selected_row, text="Choose file…", command=self.browse_file)
+        self.choose_file_button.pack(side="left", padx=(8, 0))
 
         ttk.Label(container, text="Destination folder").pack(anchor="w")
         folder_row = ttk.Frame(container)
@@ -111,7 +127,7 @@ class AssistantWindow:
         self.listening = listening
         state = "disabled" if value else "normal"
         for widget in (self.request_entry, self.speak_button, self.use_button, self.folder_entry, self.browse_button,
-                       self.name_entry, self.pdf_check, self.save_button):
+                       self.name_entry, self.pdf_check, self.save_button, self.choose_file_button):
             widget.configure(state=state)
         self.stop_button.configure(state="normal" if listening else "disabled")
 
@@ -124,6 +140,12 @@ class AssistantWindow:
         if selected:
             self.destination.set(selected)
             self._update_plan()
+
+    def browse_file(self) -> None:
+        selected = filedialog.askopenfilename(title="Choose a file for copy, move, or rename")
+        if selected:
+            self.selected_file.set(selected)
+            self.plan.set(f"Selected file: {selected}")
 
     def _update_plan(self) -> None:
         name = self.file_name.get().strip()
@@ -138,6 +160,14 @@ class AssistantWindow:
         try:
             request = parse_save_request(text)
         except CommandError as exc:
+            if text.strip().lower().startswith(("copy ", "move ", "rename ", "please copy ", "please move ", "please rename ")):
+                try:
+                    file_request = parse_file_request(text)
+                except CommandError as file_exc:
+                    self.status.set(str(file_exc))
+                    return
+                self._start_file_request(file_request)
+                return
             self.status.set(str(exc))
             return
         self.file_name.set(request.file_name)
@@ -152,6 +182,105 @@ class AssistantWindow:
         self._update_plan()
         self._start_save(request)
 
+    def _start_file_request(self, request: FileRequest) -> None:
+        selected = self.selected_file.get()
+        if not selected or selected == "No file selected":
+            self.status.set("Choose the source file first, then repeat the request.")
+            return
+        source = Path(selected)
+        folder: Path | None = None
+        if request.operation in {"copy", "move"}:
+            if request.folder_alias:
+                alias_path = _known_folder(request.folder_alias)
+                if alias_path.is_dir():
+                    self.destination.set(str(alias_path))
+                else:
+                    self.status.set(f"The {request.folder_alias.title()} folder was not found. Choose a destination with Browse…")
+                    return
+            folder = Path(self.destination.get().strip()).expanduser()
+            if not folder.is_dir():
+                self.status.set("Choose an existing destination folder before copying or moving.")
+                return
+            folder = folder.resolve()
+            target_label = str(folder / source.name)
+            self.plan.set(f"{request.operation.title()} the selected file to: {target_label}")
+        else:
+            self.file_name.set(request.new_name or "")
+            self.plan.set(f"Rename the selected file to: {request.new_name or '(name required)'}")
+        self._start_file_operation(request.operation, source, folder, request.new_name)
+
+    def _start_file_operation(
+        self,
+        operation: str,
+        source: Path,
+        destination_folder: Path | None,
+        new_name: str | None,
+    ) -> None:
+        self._set_busy(True)
+        self.status.set(f"{operation.title()} in progress…")
+
+        def file_worker() -> None:
+            result: dict[str, Any] | None = None
+            failure: FileOperationError | None = None
+            try:
+                result = perform_file_operation(
+                    operation=operation,
+                    source_path=source,
+                    destination_folder=destination_folder,
+                    new_name=new_name,
+                )
+            except (FileOperationError, CommandError) as exc:
+                if isinstance(exc, FileOperationError):
+                    failure = exc
+                else:
+                    failure = FileOperationError(str(exc))
+            self.root.after(0, self._file_finished, operation, source, result, failure)
+
+        threading.Thread(target=file_worker, daemon=True).start()
+
+    def _file_finished(
+        self,
+        operation: str,
+        source: Path,
+        result: dict[str, Any] | None,
+        failure: FileOperationError | None,
+    ) -> None:
+        self._set_busy(False)
+        target_path = None
+        if result:
+            target_path = result.get("target_path")
+        elif failure and failure.result:
+            target_path = failure.result.get("target_path")
+        outputs = [str(target_path)] if target_path else []
+        destination = str(Path(target_path).parent) if target_path else str(source.parent)
+        log_warning = False
+        try:
+            write_activity(
+                action=f"file_{operation}",
+                file_name=source.name,
+                destination=destination,
+                status="failed" if failure else "completed",
+                outputs=outputs,
+                error=str(failure) if failure else None,
+            )
+        except OSError:
+            log_warning = True
+
+        if failure:
+            message = f"File operation failed: {failure}"
+            if log_warning:
+                message += " Activity history could not be written."
+            self.status.set(message)
+            return
+        assert result is not None
+        if operation in {"move", "rename"}:
+            self.selected_file.set(str(result["target_path"]))
+        message = f"Done. Verified file: {result['target_path']}"
+        if log_warning:
+            message += " Activity history could not be written."
+        self.status.set(message)
+        threading.Thread(target=self.voice.speak, args=(f"File {operation} complete.",), daemon=True).start()
+
     def use_typed_request(self) -> None:
         if self.busy:
             return
@@ -162,7 +291,7 @@ class AssistantWindow:
             return
         self.cancel_event = threading.Event()
         self._set_busy(True, listening=True)
-        self.status.set("Listening locally for one save request. Press Stop voice to cancel.")
+        self.status.set("Listening locally for one task request. Press Stop voice to cancel.")
 
         def listen_worker() -> None:
             try:
@@ -238,6 +367,7 @@ class AssistantWindow:
                 outputs.append(str(result["docx_path"]))
             if result.get("pdf_path") and result.get("pdf_saved"):
                 outputs.append(str(result["pdf_path"]))
+        log_warning = False
         try:
             write_activity(
                 action="save_word_document",
@@ -249,19 +379,25 @@ class AssistantWindow:
             )
         except OSError:
             # A logging failure must not turn a verified document save into a false failure.
-            pass
+            log_warning = True
 
         if failure:
             details = failure.result
             if details.get("docx_saved") and not details.get("pdf_saved"):
-                self.status.set(f"DOCX saved, PDF export failed: {failure}")
+                message = f"DOCX saved, PDF export failed: {failure}"
             else:
-                self.status.set(f"Save failed: {failure}")
+                message = f"Save failed: {failure}"
+            if log_warning:
+                message += " Activity history could not be written."
+            self.status.set(message)
             return
 
         assert result is not None
         output_text = " and ".join(outputs)
-        self.status.set(f"Done. Verified output: {output_text}")
+        message = f"Done. Verified output: {output_text}"
+        if log_warning:
+            message += " Activity history could not be written."
+        self.status.set(message)
         threading.Thread(target=self.voice.speak, args=("Document saved." if len(outputs) == 1 else "Document and PDF saved." ,), daemon=True).start()
 
     def close(self) -> None:
