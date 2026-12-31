@@ -15,6 +15,13 @@ class SaveRequest:
     folder_alias: str | None = None
 
 
+@dataclass(frozen=True)
+class FileRequest:
+    operation: str
+    folder_alias: str | None = None
+    new_name: str | None = None
+
+
 _PDF_SUFFIX = re.compile(
     r"\s*(?:(?:,\s*)?(?:and|then)\s+)?(?:export|make|create)"
     r"(?:\s+it)?(?:\s+as)?(?:\s+a)?\s+pdf(?:\s+file)?\s*[.!]?\s*$",
@@ -25,6 +32,15 @@ _SAVE_PREFIX = re.compile(
     r"(?:\s+(?:this|the\s+(?:open\s+)?(?:word\s+)?document))?"
     r"\s+as\s+(.+?)"
     r"(?:\s+(?:in|to)\s+(documents|desktop|downloads))?\s*[.!]?\s*$",
+    re.IGNORECASE,
+)
+_FILE_TRANSFER = re.compile(
+    r"^(?:please\s+)?(?P<operation>copy|move)\s+(?:this|the\s+selected\s+file)"
+    r"\s+(?:to|into)\s+(?P<folder>documents|desktop|downloads)\s*[.!]?\s*$",
+    re.IGNORECASE,
+)
+_FILE_RENAME = re.compile(
+    r"^(?:please\s+)?rename\s+(?:this|the\s+selected\s+file)\s+(?:to|as)\s+(.+?)\s*[.!]?\s*$",
     re.IGNORECASE,
 )
 _INVALID_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
@@ -65,4 +81,21 @@ def parse_save_request(text: str) -> SaveRequest:
     file_name = validate_file_name(match.group(1))
     alias = match.group(2)
     return SaveRequest(file_name=file_name, export_pdf=export_pdf, folder_alias=alias.lower() if alias else None)
+
+
+def parse_file_request(text: str) -> FileRequest:
+    """Parse a file action that applies to the file selected in the UI."""
+    raw = text.strip()
+    match = _FILE_TRANSFER.fullmatch(raw)
+    if match:
+        return FileRequest(match.group("operation").lower(), folder_alias=match.group("folder").lower())
+    match = _FILE_RENAME.fullmatch(raw)
+    if match:
+        new_name = match.group(1).strip().strip("\"'").strip()
+        if not new_name or _INVALID_FILENAME.search(new_name):
+            raise CommandError("Use a new file name without a path or Windows-reserved characters.")
+        return FileRequest("rename", new_name=new_name)
+    raise CommandError(
+        "For a selected file, say ‘copy this to Downloads’, ‘move this to Documents’, or ‘rename this to <name>’."
+    )
 
