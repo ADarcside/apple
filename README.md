@@ -1,6 +1,6 @@
 # Apple Assistant prototype
 
-This repository starts the Windows-first, local control layer for the personal assistant. The first vertical slice saves the active desktop Word document to a selected folder and can export a PDF copy.
+This repository starts the Windows-first, local control layer for the personal assistant. The first slice saves the active desktop Word document to a selected folder, can export a PDF copy, and supports copy/move/rename for a file the user explicitly selects.
 
 ## Run
 
@@ -16,7 +16,9 @@ Open a Word document first. Choose an existing destination folder, then either s
 Save this as AI-ML Assignment 9 and export as PDF
 ```
 
-The first version accepts save-as requests and the `Documents`, `Desktop`, and `Downloads` folder names. For a course subfolder or another destination, select it with the folder picker. The assistant shows the exact output paths, refuses to overwrite existing files, and reports a partial result if Word saves the DOCX but PDF export fails.
+For a general file action, choose the source file in the app first, then say or type `copy this to Downloads`, `move this to Documents`, or `rename this to Lecture Notes`.
+
+The first version accepts save-as requests and the `Documents`, `Desktop`, and `Downloads` folder names. For a course subfolder or another destination, select it with the folder picker. The assistant shows the target path and refuses to overwrite existing files. Copy verifies the resulting file size; move creates and verifies the destination copy before removing the source. A partial result is reported if Word saves the DOCX but PDF export fails or a move cannot remove its source.
 
 ## Local behavior
 
@@ -32,7 +34,7 @@ Remote control means steering a task running on this laptop from a paired phone 
 
 ## Current limits
 
-- The prototype operates on one active desktop Word document. Word for the web, college portals, uploads, downloads, troubleshooting, model routing, and remote steering are later adapters.
+- The Word workflow operates on one active desktop Word document. File operations apply to one explicitly selected file; folders and bulk operations are not supported yet. Word for the web, college portals, uploads, downloads, troubleshooting, model routing, and remote steering are later adapters.
 - Voice requests need to match the documented save-as phrasing. If recognition is unclear, the prototype stops without taking action.
 - Existing output files are never replaced by this first version. Choose another name or move the existing file yourself.
 - Microsoft Word must already be running with the intended document active.
