@@ -52,14 +52,16 @@ try {
     }
 
     [void]$document.SaveAs2($docxPath, 16)
-    $docxSaved = Test-Path -LiteralPath $docxPath -PathType Leaf
+    $docxItem = Get-Item -LiteralPath $docxPath -ErrorAction SilentlyContinue
+    $docxSaved = ($null -ne $docxItem -and $docxItem.Length -gt 0)
     if (-not $docxSaved) {
         throw "Word returned from Save As, but the DOCX file was not found at the requested path."
     }
 
     if ($exportPdf) {
         [void]$document.ExportAsFixedFormat($pdfPath, 17)
-        $pdfSaved = Test-Path -LiteralPath $pdfPath -PathType Leaf
+        $pdfItem = Get-Item -LiteralPath $pdfPath -ErrorAction SilentlyContinue
+        $pdfSaved = ($null -ne $pdfItem -and $pdfItem.Length -gt 0)
         if (-not $pdfSaved) {
             throw "The DOCX was saved, but the PDF file was not found at the requested path."
         }
